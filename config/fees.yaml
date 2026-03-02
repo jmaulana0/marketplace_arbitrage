@@ -1,0 +1,56 @@
+# Platform Fee Schedules
+# Used by the profit calculator to estimate net margins.
+
+platforms:
+  ebay_au:
+    name: "eBay Australia"
+    selling_fees:
+      # eBay AU final value fee (approximate, varies by category)
+      final_value_fee_pct: 13.0
+      # Per-listing insertion fee (usually free for first 200/month)
+      insertion_fee_aud: 0.0
+    payment_processing:
+      # Managed payments processing fee
+      fee_pct: 2.6
+      fee_fixed_aud: 0.30
+    typical_shipping_aud: 15.0  # AusPost standard parcel for watches
+    notes: "Fees vary by seller level and category. 13% is a safe estimate for watches."
+
+  gumtree:
+    name: "Gumtree"
+    selling_fees:
+      final_value_fee_pct: 0.0
+      insertion_fee_aud: 0.0
+    payment_processing:
+      fee_pct: 0.0
+      fee_fixed_aud: 0.0
+    typical_shipping_aud: 0.0  # Usually local pickup
+    notes: "Free to list and sell. Most transactions are cash/local pickup."
+
+  facebook_marketplace:
+    name: "Facebook Marketplace"
+    selling_fees:
+      final_value_fee_pct: 0.0
+      insertion_fee_aud: 0.0
+    payment_processing:
+      fee_pct: 0.0
+      fee_fixed_aud: 0.0
+    typical_shipping_aud: 0.0  # Usually local pickup
+    notes: "Free platform. Shipping available in some categories."
+
+  carousell:
+    name: "Carousell"
+    selling_fees:
+      final_value_fee_pct: 0.0
+      insertion_fee_aud: 0.0
+    payment_processing:
+      # CarouPay fees if using built-in payments
+      fee_pct: 2.5
+      fee_fixed_aud: 0.30
+    typical_shipping_aud: 10.0
+    notes: "Free to list. Payment processing fees apply if using CarouPay."
+
+# General costs (not platform-specific)
+general_costs:
+  packaging_aud: 5.0  # Watch box, bubble wrap, padded envelope
+  time_cost_per_transaction_aud: 0.0  # Set > 0 to factor in your time

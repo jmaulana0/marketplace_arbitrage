@@ -1,0 +1,20 @@
+# Marketplace Arbitrage Tracker
+*.pyc
+__pycache__/
+*.egg-info/
+dist/
+build/
+.eggs/
+venv/
+.venv/
+env/
+*.db
+data/raw/*
+data/processed/*
+data/reports/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+!data/reports/.gitkeep
+config/settings.yaml
+.env
+.DS_Store
