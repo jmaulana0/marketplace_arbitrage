@@ -123,8 +123,28 @@ $$\text{Margin \%} = \frac{\text{Net Profit}}{\text{Buy Price}} \times 100$$
 - [x] Compare against average market price and RRP
 - [x] Basic email or console notifications for high-margin opportunities
 
+> **Known issue — Gumtree AU 403 block:** Gumtree returns a hard 403 with an empty response body, even to Playwright (headless Chromium). This is **not** a standard Cloudflare JS challenge (which would include HTML); it appears to be a CDN/server-level block — likely rejecting datacenter IPs or non-Australian IP ranges. The scraper currently falls back to mock data. The following approaches should be tested to resolve this:
+>
+> **Tier 1 — Free / open-source (try first):**
+> - [ ] **`playwright-stealth`** ([`playwright-stealth`](https://pypi.org/project/playwright-stealth/)) — Stealth plugin for Playwright that removes automation signals (`navigator.webdriver`, CDP detection, etc.). Quick to test since we already use Playwright. Low chance of success if the block is IP-based.
+> - [ ] **`curl_cffi`** ([`curl_cffi`](https://pypi.org/project/curl_cffi/)) — Python library that impersonates real browser TLS fingerprints (JA3/JA4). Some WAFs block based on TLS handshake patterns; this bypasses that layer. Zero cost.
+> - [ ] **`cloudscraper`** ([`cloudscraper`](https://pypi.org/project/cloudscraper/)) — Automatically solves Cloudflare JS challenges. Unlikely to help here (empty 403, no challenge page) but trivial to test.
+> - [ ] **`FlareSolverr`** ([github.com/FlareSolverr](https://github.com/FlareSolverr/FlareSolverr)) — Self-hosted proxy server that solves Cloudflare challenges via a real browser instance. Runs in Docker. Free, but heavier to set up.
+>
+> **Tier 2 — Paid scraping APIs with free tiers (best chance if block is IP-based):**
+> - [ ] **ScraperAPI** ([scraperapi.com](https://www.scraperapi.com/)) — 5,000 free requests/month. Residential proxy rotation + JS rendering + CAPTCHA/Cloudflare handling. Pass `render=true` for JS-heavy pages.
+> - [ ] **ZenRows** ([zenrows.com](https://www.zenrows.com/)) — 1,000 free requests. Specialises in anti-bot bypass; targets Cloudflare specifically.
+> - [ ] **Crawlbase** ([crawlbase.com](https://www.crawlbase.com/)) — 1,000 free requests. Cloudflare bypass + JS rendering.
+>
+> **Tier 3 — Enterprise proxy networks (reliable, expensive):**
+> - [ ] **Bright Data Web Unlocker** ([brightdata.com](https://brightdata.com/)) — Residential AU proxies + automatic anti-bot solving. ~$500+/month. Very high success rate.
+> - [ ] **Oxylabs Web Scraper API** ([oxylabs.io](https://oxylabs.io/)) — Similar to Bright Data. ~$49+/month entry.
+>
+> **Diagnosis note:** Since the 403 returns an empty body (not a challenge page), residential proxy services (Tier 2/3) likely have the best chance — the block is almost certainly IP-based rather than behavioural.
+
 ### Phase 2 — Enhanced Analytics
 - [ ] Add remaining platforms (Facebook Marketplace, Carousell)
+  - **FB Marketplace lead:** [`kyleronayne/marketplace-api`](https://github.com/kyleronayne/marketplace-api) — a Python wrapper around Facebook's internal GraphQL API (`/api/graphql/`) that fetches listings without login. Returns price, title, seller, location & photo. Requires lat/long coordinates for search (has a `/locations` geocoding endpoint). **Caveats:** repo is 4 years old with no updates; relies on hardcoded GraphQL `doc_id` values that Facebook rotates, so these are likely stale. Approach is sound but the `doc_id`s will need to be refreshed (intercept current values from browser DevTools → Network → `graphql`). Alternative: use Playwright with a logged-in FB session.
 - [ ] Historical price trend tracking with rolling averages
 - [ ] Price charts and visualisations (Matplotlib / Plotly)
 - [ ] Confidence scoring for item matches (fuzzy matching quality)

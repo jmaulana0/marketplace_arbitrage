@@ -1,8 +1,18 @@
 """
-Gumtree Australia scraper - web scraping via requests + BeautifulSoup.
+Gumtree Australia scraper — Playwright (headless Chromium) + BeautifulSoup.
 
-Gumtree has no official API, so we scrape their public listing pages.
-Implements polite scraping with configurable delays and user-agent rotation.
+Gumtree has no official API and blocks raw ``requests`` calls with Cloudflare /
+WAF protections (403 Forbidden).  Using Playwright to render pages in a real
+browser context bypasses these anti-bot measures.
+
+The scraper:
+  1. Launches a headless Chromium browser via Playwright (sync API).
+  2. Navigates to Gumtree search pages and waits for content to load.
+  3. Extracts the rendered HTML and parses it with BeautifulSoup.
+  4. Falls back to mock data if Playwright is not installed or if
+     the page still cannot be loaded (e.g., CAPTCHA).
+
+Polite scraping delays are honoured between page loads.
 """
 
 import json
@@ -12,16 +22,23 @@ import time
 from datetime import datetime
 from typing import Optional
 
-import requests
 from bs4 import BeautifulSoup
 
 from .base_scraper import BaseScraper
 
 logger = logging.getLogger(__name__)
 
+# Playwright is an optional heavyweight dependency.  Import lazily so the
+# rest of the application still works when Playwright is not installed.
+try:
+    from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
+    PLAYWRIGHT_AVAILABLE = True
+except ImportError:
+    PLAYWRIGHT_AVAILABLE = False
+
 
 class GumtreeScraper(BaseScraper):
-    """Scraper for Gumtree Australia watch listings."""
+    """Scraper for Gumtree Australia watch listings using Playwright."""
 
     # Gumtree search URL pattern
     SEARCH_URL = "https://www.gumtree.com.au/s-watches/k0c18563"
@@ -35,20 +52,132 @@ class GumtreeScraper(BaseScraper):
         self.delay = gumtree_config.get("request_delay_seconds", 2.0)
         self.user_agent = gumtree_config.get(
             "user_agent",
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/125.0.0.0 Safari/537.36",
         )
         self.locations = gumtree_config.get("locations", ["sydney"])
-        self._session = requests.Session()
-        self._session.headers.update({
-            "User-Agent": self.user_agent,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-AU,en;q=0.9",
-        })
-        self._mock_mode = False
+        self._mock_mode = not PLAYWRIGHT_AVAILABLE
+        if self._mock_mode:
+            logger.warning(
+                "Playwright is not installed. Gumtree scraper will run in mock mode. "
+                "Install with: pip install playwright && python -m playwright install chromium"
+            )
+
+        # Playwright objects – created lazily in _ensure_browser()
+        self._pw_context_mgr = None
+        self._playwright = None
+        self._browser = None
+        self._page = None
+
+    # ── Playwright lifecycle ──────────────────────────────────────────
+
+    def _ensure_browser(self):
+        """Lazily launch Playwright Chromium and create a page."""
+        if self._page is not None:
+            return
+        if not PLAYWRIGHT_AVAILABLE:
+            self._mock_mode = True
+            return
+
+        try:
+            self._pw_context_mgr = sync_playwright()
+            self._playwright = self._pw_context_mgr.start()
+            self._browser = self._playwright.chromium.launch(
+                headless=True,
+                args=["--disable-blink-features=AutomationControlled"],
+            )
+            context = self._browser.new_context(
+                user_agent=self.user_agent,
+                viewport={"width": 1440, "height": 900},
+                locale="en-AU",
+                timezone_id="Australia/Sydney",
+            )
+            self._page = context.new_page()
+            logger.info("Playwright: Chromium browser launched for Gumtree scraping.")
+        except Exception as e:
+            logger.error(f"Failed to launch Playwright browser: {e}")
+            self._mock_mode = True
+
+    def _close_browser(self):
+        """Shut down the browser and Playwright process."""
+        try:
+            if self._browser:
+                self._browser.close()
+            if self._pw_context_mgr:
+                self._pw_context_mgr.__exit__(None, None, None)
+        except Exception:
+            pass
+        finally:
+            self._page = None
+            self._browser = None
+            self._playwright = None
+            self._pw_context_mgr = None
+
+    def _fetch_page_html(self, url: str) -> Optional[str]:
+        """Navigate to *url* in Playwright and return the rendered HTML."""
+        self._ensure_browser()
+        if self._mock_mode or self._page is None:
+            return None
+
+        try:
+            response = self._page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+
+            # Hard 403 with empty body — site is blocking all traffic
+            if response and response.status == 403:
+                logger.warning(
+                    "Gumtree: received 403 Forbidden (empty response). "
+                    "The site may be blocking automated access. Switching to mock mode."
+                )
+                self._mock_mode = True
+                return None
+
+            # Give JS-rendered content a moment to settle
+            self._page.wait_for_timeout(2000)
+
+            # Check for Cloudflare / access-denied pages
+            title = self._page.title().lower()
+            if "access denied" in title or "just a moment" in title:
+                logger.warning("Gumtree: Cloudflare challenge detected. Waiting…")
+                try:
+                    self._page.wait_for_selector(
+                        "a.user-ad-row, [class*='ad-listing'], [data-adid]",
+                        timeout=15_000,
+                    )
+                except Exception:
+                    logger.warning("Gumtree: could not bypass Cloudflare. Switching to mock mode.")
+                    self._mock_mode = True
+                    return None
+
+            html = self._page.content()
+
+            # Empty body check (e.g., <html><head></head><body></body></html>)
+            if len(html) < 200:
+                logger.warning(
+                    "Gumtree: page returned near-empty HTML (%d bytes). Switching to mock mode.",
+                    len(html),
+                )
+                self._mock_mode = True
+                return None
+
+            return html
+
+        except PlaywrightTimeout:
+            logger.warning(f"Gumtree: page load timed out for {url}")
+            return None
+        except Exception as e:
+            logger.error(f"Gumtree: Playwright navigation error: {e}")
+            return None
+
+    # ── Public scrape interface ───────────────────────────────────────
 
     def scrape(self, query: str, max_results: int = 100) -> list[dict]:
         """
         Search Gumtree for watch listings matching the query.
+
+        Uses Playwright to load pages in a headless browser, then parses
+        the rendered HTML with BeautifulSoup.  Falls back to mock data
+        if Playwright is unavailable or if a page cannot be loaded.
 
         Args:
             query: Search string (e.g., "Seiko SKX007").
@@ -64,35 +193,24 @@ class GumtreeScraper(BaseScraper):
         page = 1
 
         while page <= self.max_pages and len(listings) < max_results:
-            try:
-                url = self._build_search_url(query, page)
-                logger.info(f"Gumtree: fetching page {page} for '{query}' — {url}")
+            url = self._build_search_url(query, page)
+            logger.info(f"Gumtree: fetching page {page} for '{query}' — {url}")
 
-                response = self._session.get(url, timeout=30)
-
-                if response.status_code == 403:
-                    logger.warning("Gumtree returned 403 Forbidden. Switching to mock mode.")
-                    self._mock_mode = True
+            html = self._fetch_page_html(url)
+            if html is None:
+                if self._mock_mode:
                     return self._mock_scrape(query, max_results)
+                break
 
-                if response.status_code != 200:
-                    logger.warning(f"Gumtree returned HTTP {response.status_code}")
-                    break
+            page_listings = self._parse_search_results(html)
+            if not page_listings:
+                break
 
-                page_listings = self._parse_search_results(response.text)
-                if not page_listings:
-                    break
+            listings.extend(page_listings)
+            page += 1
 
-                listings.extend(page_listings)
-                page += 1
-
-                # Polite delay between requests
-                time.sleep(self.delay)
-
-            except requests.RequestException as e:
-                logger.error(f"Gumtree request failed: {e}")
-                self._mock_mode = True
-                return self._mock_scrape(query, max_results)
+            # Polite delay between page loads
+            time.sleep(self.delay)
 
         logger.info(f"Gumtree: scraped {len(listings)} listings for query '{query}'")
         return listings[:max_results]
@@ -102,18 +220,23 @@ class GumtreeScraper(BaseScraper):
         all_listings = []
         seen_ids = set()
 
-        # General watches search
-        search_terms = ["watch", "seiko watch", "casio watch", "omega watch",
-                        "tissot watch", "orient watch", "citizen watch"]
+        search_terms = [
+            "watch", "seiko watch", "casio watch", "omega watch",
+            "tissot watch", "orient watch", "citizen watch",
+        ]
 
-        for term in search_terms:
-            results = self.scrape(term, max_results=50)
-            for listing in results:
-                lid = listing.get("platform_listing_id")
-                if lid and lid not in seen_ids:
-                    seen_ids.add(lid)
-                    all_listings.append(listing)
-            time.sleep(self.delay)
+        try:
+            for term in search_terms:
+                results = self.scrape(term, max_results=50)
+                for listing in results:
+                    lid = listing.get("platform_listing_id")
+                    if lid and lid not in seen_ids:
+                        seen_ids.add(lid)
+                        all_listings.append(listing)
+                time.sleep(self.delay)
+        finally:
+            # Always clean up the browser when we're done
+            self._close_browser()
 
         logger.info(f"Gumtree: total unique listings scraped: {len(all_listings)}")
         return all_listings

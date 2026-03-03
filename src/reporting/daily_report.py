@@ -141,6 +141,18 @@ class DailyReport:
         logger.info(f"CSV report written to {filepath}")
         return filepath
 
+    def _html_summary_stats(self, opportunities: list[dict]) -> str:
+        """Build the summary stats fragment for the HTML report header."""
+        if not opportunities:
+            return " | No opportunities found today."
+        best = opportunities[0]
+        highest_profit = max(o["net_profit"] for o in opportunities)
+        return (
+            f" | Best margin: <strong>{best['margin_pct']:.1f}%</strong>"
+            f" ({best['brand']} {best['model']}) |"
+            f" Highest profit: <strong>${highest_profit:,.0f}</strong>"
+        )
+
     def _generate_html(self, opportunities: list[dict]) -> str:
         """Generate an HTML report file."""
         filename = f"arbitrage_report_{self.date_str}.html"
@@ -215,10 +227,7 @@ class DailyReport:
     <p>Generated on {self.date_str}</p>
 
     <div class="summary">
-        <strong>{len(opportunities)}</strong> opportunities found |
-        Best margin: <strong>{opportunities[0]['margin_pct']:.1f}%</strong>
-        ({opportunities[0]['brand']} {opportunities[0]['model']}) |
-        Highest profit: <strong>${max(o['net_profit'] for o in opportunities):,.0f}</strong>
+        <strong>{len(opportunities)}</strong> opportunities found{self._html_summary_stats(opportunities)}
     </div>
 
     <table>
